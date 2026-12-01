@@ -1,0 +1,39 @@
+﻿import os
+import signal
+import subprocess
+import sys
+import time
+
+os.chown("/data", 10001, 10001)
+os.environ["DELIVERY_DB"] = "/data/delivery.sqlite"
+os.environ["DELIVERY_BIND"] = "0.0.0.0"
+os.environ["DELIVERY_ORIGIN"] = os.environ["RENDER_EXTERNAL_URL"]
+
+commands = (
+    [sys.executable, "business_web.py"],
+    [sys.executable, "-m", "telegram_delivery", "--db", "/data/delivery.sqlite", "run"],
+)
+children = []
+
+def stop(*_):
+    raise SystemExit(0)
+
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
+
+try:
+    for command in commands:
+        children.append(subprocess.Popen(command, user=10001, group=10001))
+    while all(child.poll() is None for child in children):
+        time.sleep(1)
+    raise SystemExit("A delivery service exited; restarting the container.")
+finally:
+    for child in children:
+        if child.poll() is None:
+            child.terminate()
+    for child in children:
+        try:
+            child.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()

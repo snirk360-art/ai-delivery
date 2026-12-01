@@ -1,0 +1,14 @@
+{
+  "pickup_area": "רמת גן",
+  "drop_area": "גבעתיים",
+  "pickup_name": "עסק לבדיקה",
+  "pickup_address": "כתובת דמה לאיסוף",
+  "drop_name": "לקוח לבדיקה",
+  "drop_address": "כתובת דמה ליעד",
+  "boxes": 2,
+  "size": "בינוני",
+  "vehicle": "scooter",
+  "distance_m": 3500,
+  "eta_seconds": 600,
+  "price_agorot": 4000
+}
