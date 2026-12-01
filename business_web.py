@@ -1,4 +1,6 @@
+import base64
 import hashlib
+import time
 import hmac
 import json
 import os
@@ -6,6 +8,7 @@ import re
 import secrets
 from decimal import Decimal, InvalidOperation
 from html import escape
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -295,7 +298,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Host") != HOST:
             self.send_error(400)
             return None
-        identity = ACCOUNTS.authenticate(self.headers.get("Authorization", ""))
+        authorization = self.headers.get("Authorization")
+        identity = ACCOUNTS.authenticate(authorization) if authorization else self.browser_session()
+        if identity is None and not authorization and self.path == "/":
+            self.login_page()
+            return None
         if identity is None:
             self.send_response(401)
             self.send_header("WWW-Authenticate", 'Basic realm="AI Delivery", charset="UTF-8"')
@@ -303,6 +310,60 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
         return identity
+
+    def browser_session(self):
+        header = self.headers.get("Cookie", "")
+        if len(header) > 4096:
+            return None
+        try:
+            cookie = SimpleCookie(header).get("delivery_session")
+            if cookie is None:
+                return None
+            login, role, expires, signature = cookie.value.split(":")
+            value = f"{login}:{role}:{expires}"
+            expected = hmac.new(NONCE_KEY, value.encode(), hashlib.sha256).hexdigest()
+            if hmac.compare_digest(expected.encode(), signature.encode()) and int(expires) > time.time():
+                return login, role
+        except (CookieError, ValueError):
+            pass
+        return None
+
+    def login_page(self, failed=False):
+        message = '<p role="alert">שם המשתמש או הסיסמה שגויים.</p>' if failed else ""
+        shell = PAGE.split("<main>", 1)[0]
+        self.response(401, shell + f"""<main><section><h1>כניסה ל־AI Delivery</h1>
+          {message}
+          <form action="/login" method="post">
+            <label>שם משתמש<input name="login" autocomplete="username" maxlength="40" required></label>
+            <label>סיסמה<input name="password" type="password" autocomplete="current-password"
+              maxlength="300" required></label>
+            <button>כניסה</button>
+          </form></section></main></html>""")
+
+    def browser_login(self):
+        if self.headers.get("Host") != HOST or self.headers.get("Origin") != ORIGIN:
+            self.send_error(403)
+            return
+        try:
+            form = parse_qs(self.read_body(4096).decode("utf-8"), max_num_fields=2)
+            login, password = form["login"][0], form["password"][0]
+            encoded = base64.b64encode(f"{login}:{password}".encode()).decode()
+            identity = ACCOUNTS.authenticate("Basic " + encoded) if ":" not in login else None
+        except (KeyError, ValueError):
+            identity = None
+        if not identity:
+            self.login_page(failed=True)
+            return
+        login, role = identity
+        value = f"{login}:{role}:{int(time.time()) + 28800}"
+        signature = hmac.new(NONCE_KEY, value.encode(), hashlib.sha256).hexdigest()
+        secure = "; Secure" if ORIGIN.startswith("https://") else ""
+        self.send_response(303)
+        self.send_header("Location", "/")
+        self.send_header("Set-Cookie",
+            f"delivery_session={value}:{signature}; Path=/; Max-Age=28800; HttpOnly; SameSite=Lax{secure}")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
 
     @staticmethod
     def nonce(login):
@@ -378,6 +439,9 @@ class Handler(BaseHTTPRequestHandler):
         return content
 
     def do_POST(self):
+        if self.path == "/login":
+            self.browser_login()
+            return
         identity = self.identity()
         if identity is None:
             return
