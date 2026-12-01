@@ -12,7 +12,8 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from admin_web import admin_content
+from admin_web import admin_content, courier_content
+from delivery.couriers import update_access
 from business_routes import estimate
 from web_accounts import Accounts, DATABASE
 
@@ -52,22 +53,23 @@ def select(name, label, options):
 
 
 def fields():
-    rows = []
+    sections = []
     for prefix, label in (("pickup", "איסוף"), ("drop", "יעד")):
-        rows.append(select(f"{prefix}_area", f"אזור {label}",
-                           [(area, area) for area in sorted(AREAS)]))
-        rows.append(f'<label>שם ב{label}<input name="{prefix}_name" maxlength="300" required></label>')
-        rows.append(f'<label>כתובת {label}<input name="{prefix}_address" maxlength="300" required></label>')
-    rows.append(select("vehicle", "דרגת רכב", LABELS.items()))
-    rows.append(select("size", "גודל", [(size, size) for size in sorted(SIZES)]))
-    for name, label, minimum, step in (
-        ("boxes", "ארגזים", 1, "1"),
-        ("distance_m", "מרחק במטרים", 0, "1"),
-        ("eta_minutes", "זמן בדקות", 0, "1"),
-        ("price_ils", "מחיר בשקלים", 0, "0.01"),
-    ):
-        rows.append(f'<label>{label}<input type="number" name="{name}" min="{minimum}" step="{step}" required></label>')
-    return "".join(rows)
+        area = select(f"{prefix}_area", "עיר", [(item, item) for item in sorted(AREAS)])
+        sections.append(f"""<fieldset><legend>{label}</legend><div class="grid">
+            {area}<label>כתובת<input name="{prefix}_address" maxlength="300" required></label>
+            <label>שם<input name="{prefix}_name" maxlength="300" required></label>
+            </div></fieldset>""")
+    vehicles = "".join(f'<label class="choice"><input type="checkbox" name="vehicles" value="{key}">{label}</label>'
+                       for key, label in LABELS.items())
+    timing = select("prep_minutes", "מוכן לאיסוף בעוד",
+                    [(str(n), "עכשיו" if n == 0 else f"{n} דקות") for n in (0, 5, 10, 15, 20, 30, 45, 60)])
+    size = select("size", "גודל", [(item, item) for item in sorted(SIZES)])
+    sections.append(f"""<fieldset><legend>פרטי המשלוח</legend><div class="grid">
+        {timing}{size}<label>ארגזים<input name="boxes" type="number" min="1" value="1" required></label>
+        <label>מחיר בשקלים<input name="price_ils" type="number" min="0" step="0.01" required></label>
+        </div><p>כלי רכב מתאימים</p><div class="choices">{vehicles}</div></fieldset>""")
+    return "".join(sections)
 
 
 def deliveries(business, nonce):
@@ -75,7 +77,7 @@ def deliveries(business, nonce):
         rows = db.execute(
             """SELECT id, status, revision, details, proof_kind
                FROM deliveries WHERE business_id = ?
-               ORDER BY rowid DESC LIMIT 40""", (business,),
+               ORDER BY updated_at DESC, id DESC LIMIT 40""", (business,),
         ).fetchall()
     cards = []
     for row in rows:
@@ -106,7 +108,11 @@ border:1px solid #dce5e0;border-radius:14px;padding:16px;margin:12px 0}
 label{display:grid;gap:4px} input,select,textarea,button{font:inherit;padding:9px;
 border-radius:8px;border:1px solid #b9cbc2} textarea{box-sizing:border-box;width:100%}
 button{background:#125c48;color:white;cursor:pointer;margin:8px 0 0} h1,h2,p{margin:0 0 10px}
-#notice{color:#9b2d17}
+#notice{color:#9b2d17} fieldset{min-inline-size:0;border:1px solid #dce5e0;
+border-radius:10px;padding:12px;margin:12px 0} legend{font-weight:700}
+.choices{display:flex;flex-wrap:wrap;gap:8px}.choice{display:flex;align-items:center;
+padding:6px 10px;border:1px solid #dce5e0;border-radius:8px}input[type=checkbox]{width:18px;height:18px}
+#route-status{font-size:14px;margin:8px 0}@media(max-width:480px){main{padding:12px}}
 </style>
 <main><h1>AI Delivery | מסך העסק</h1>
 <section><h2>משלוח חדש</h2>
@@ -120,8 +126,10 @@ button{background:#125c48;color:white;cursor:pointer;margin:8px 0 0} h1,h2,p{mar
 <p id="notice" role="status"></p>
 <form id="order" method="post" action="/publish">
 <input type="hidden" name="nonce" value="__NONCE__">
-<div class="grid">__FIELDS__</div>
-<button type="button" id="route">חשב מרחק וזמן</button>
+__FIELDS__
+<input type="hidden" name="route_quote">
+<p id="route-status" role="status">מרחק וזמן יופיעו אחרי מילוי הכתובות ובחירת כלי רכב.</p>
+<button type="button" id="route">חשב מסלול שוב</button>
 <button>אשר פרטים ופרסם לערוץ</button>
 </form></section>
 <section><h2>משלוחים אחרונים</h2><div id="deliveries">__DELIVERIES__</div></section>
@@ -145,31 +153,52 @@ function fill() {
   if (!order.elements.boxes.value && boxes) order.elements.boxes.value = boxes[1];
   if (!order.elements.boxes.value && /ארגז אחד|ארגז אחת/.test(text)) order.elements.boxes.value = 1;
   notice.textContent = "בדוק את השדות והשלם את הפרטים לפני הפרסום.";
+  queueRoute();
 }
 document.getElementById("fill").onclick = fill;
-document.getElementById("route").onclick = async (event) => {
-  const button = event.currentTarget;
-  button.disabled = true;
-  notice.textContent = "מחשב מסלול…";
-  try {
-    const response = await fetch("/route", {
-      method: "POST",
-      body: new URLSearchParams(new FormData(order))
-    });
-    const result = await response.json();
-    if (!response.ok) {
-      notice.textContent = result.error;
-      return;
+const routeStatus = document.getElementById("route-status");
+const routeFields = ["pickup_area", "drop_area", "pickup_address", "drop_address"];
+let timerRoute, routeVersion = 0, routeRequest;
+function queueRoute(delay = 550) {
+  routeVersion++;
+  routeRequest?.abort();
+  clearTimeout(timerRoute);
+  order.elements.route_quote.value = "";
+  routeStatus.textContent = "מרחק וזמן יופיעו אחרי מילוי הכתובות ובחירת כלי רכב.";
+  if (!routeFields.every(key => order.elements[key].value.trim())
+      || !order.querySelector('[name="vehicles"]:checked')) return;
+  routeStatus.textContent = "מחשב מסלול…";
+  const version = routeVersion;
+  timerRoute = setTimeout(async () => {
+    routeRequest = new AbortController();
+    try {
+      const response = await fetch("/route", {
+        method: "POST", body: new URLSearchParams(new FormData(order)),
+        signal: routeRequest.signal
+      });
+      const result = await response.json();
+      if (version !== routeVersion) return;
+      if (!response.ok) {
+        routeStatus.textContent = result.error;
+        return;
+      }
+      order.elements.route_quote.value = result.quote;
+      routeStatus.textContent = `כ־${(result.distance_m / 1000).toFixed(1)} ק״מ · כ־${result.eta_minutes} דקות נסיעה${result.mode === "DRIVE" ? " ברכב" : result.mode === "BICYCLE" ? " באופניים" : " בקטנוע"}`;
+    } catch {
+      if (version === routeVersion) routeStatus.textContent = "מרחק וזמן נסיעה לא זמינים כרגע.";
     }
-    order.elements.distance_m.value = result.distance_m;
-    order.elements.eta_minutes.value = result.eta_minutes;
-    notice.textContent = "נמצא מסלול משוער. בדוק את הפרטים לפני הפרסום.";
-  } catch {
-    notice.textContent = "חישוב המסלול לא הצליח. אפשר להשלים ידנית.";
-  } finally {
-    button.disabled = false;
+  }, delay);
+}
+order.addEventListener("change", event => {
+  if (routeFields.includes(event.target.name) || event.target.name === "vehicles") queueRoute();
+});
+order.onsubmit = event => {
+  if (!order.querySelector('[name="vehicles"]:checked')) {
+    event.preventDefault();
+    notice.textContent = "בחר לפחות כלי רכב אחד שמתאים למשלוח.";
   }
 };
+document.getElementById("route").onclick = () => queueRoute(0);
 const mic = document.getElementById("mic");
 const transcribeButton = document.getElementById("transcribe");
 const playback = document.getElementById("playback");
@@ -254,19 +283,47 @@ setInterval(async () => {
 </script></html>"""
 
 
+def route_signature(form, business, result):
+    addresses = [form.get(key, "").strip() for key in (
+        "pickup_area", "drop_area", "pickup_address", "drop_address",
+    )]
+    payload = json.dumps([business, addresses, form.get("vehicles", []), result], ensure_ascii=False)
+    return hmac.new(NONCE_KEY, payload.encode(), hashlib.sha256).hexdigest()
+
+
+def quoted_route(form, business):
+    try:
+        distance, minutes, signature = form.get("route_quote", "").split(":")
+        result = {"distance_m": int(distance), "eta_minutes": int(minutes)}
+        if hmac.compare_digest(signature.encode(), route_signature(form, business, result).encode()):
+            return result["distance_m"], result["eta_minutes"] * 60
+    except ValueError:
+        pass
+    return None, None
+
+
 def publish(form, business):
     details = {key: form[key] for key in (
         "pickup_area", "drop_area", "pickup_name", "pickup_address",
-        "drop_name", "drop_address", "vehicle", "size",
+        "drop_name", "drop_address", "size",
     )}
     if details["pickup_area"] not in AREAS or details["drop_area"] not in AREAS or details["size"] not in SIZES:
         raise Rejected("invalid_details")
     for key in ("pickup_name", "pickup_address", "drop_name", "drop_address"):
         if len(details[key]) > 300:
             raise Rejected("invalid_details")
-    for key in ("boxes", "distance_m"):
-        details[key] = int(form[key])
-    details["eta_seconds"] = int(form["eta_minutes"]) * 60
+    details["boxes"] = int(form["boxes"])
+    if "vehicles" in form or "prep_minutes" in form:
+        details["vehicles"] = form.get("vehicles", [])
+        if not details["vehicles"]:
+            raise Rejected("invalid_vehicle")
+        details["vehicle"] = details["vehicles"][0]
+        details["prep_minutes"] = int(form["prep_minutes"])
+        details["distance_m"], details["eta_seconds"] = quoted_route(form, business)
+    else:
+        details["vehicle"] = form["vehicle"]
+        details["distance_m"] = int(form["distance_m"])
+        details["eta_seconds"] = int(form["eta_minutes"]) * 60
     price = Decimal(form["price_ils"]) * 100
     if not price.is_finite() or not 0 <= price <= 100_000_000 or price != price.to_integral_value():
         raise Rejected("invalid_price")
@@ -408,7 +465,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             day = parse_qs(url.query, max_num_fields=10).get("day", [None])[0]
-            content = admin_content(SERVICE, TEXT, nonce, day)
+            content = courier_content(SERVICE, nonce) + admin_content(SERVICE, TEXT, nonce, day)
         except (ValueError, OverflowError):
             self.send_error(400)
             return
@@ -450,7 +507,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Origin") != ORIGIN:
             self.send_error(403)
             return
-        allowed = ("/exception",) if role == "admin" else ("/publish", "/ack", "/route", "/transcribe")
+        allowed = ("/exception", "/courier-access") if role == "admin" else ("/publish", "/ack", "/route", "/transcribe")
         if self.path not in allowed:
             self.send_error(403)
             return
@@ -462,19 +519,24 @@ class Handler(BaseHTTPRequestHandler):
                 code, result = transcribe(self.read_body(LIMIT), self.headers.get("Content-Type", ""))
                 self.json_response(code, result)
                 return
-            form = {key: values[0] for key, values in parse_qs(
-                self.read_body(16000).decode("utf-8"), max_num_fields=20
+            form = {key: values if key == "vehicles" else values[0] for key, values in parse_qs(
+                self.read_body(16000).decode("utf-8"), max_num_fields=24
             ).items()}
             if not secrets.compare_digest(form.get("nonce", "").encode(), nonce):
                 self.send_error(403)
                 return
             if self.path == "/route":
-                self.json_response(200, estimate(form, AREAS))
+                result = estimate(form, AREAS)
+                measure = {key: result[key] for key in ("distance_m", "eta_minutes")}
+                signature = route_signature(form, login, measure)
+                self.json_response(200, {**result, "quote": f"{result['distance_m']}:{result['eta_minutes']}:{signature}"})
                 return
             if self.path == "/publish":
                 publish(form, login)
             elif self.path == "/ack":
                 SERVICE.acknowledge(form["id"], login, int(form["revision"]))
+            elif self.path == "/courier-access":
+                update_access(SERVICE, form["courier_id"], form["state"])
             else:
                 SERVICE.flag_exception(form["id"], login, int(form["revision"]), form["reason"])
         except (Rejected, KeyError, ValueError, TypeError, OverflowError, InvalidOperation) as error:

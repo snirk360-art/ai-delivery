@@ -74,3 +74,23 @@ def admin_content(service, labels, nonce, day=None):
     <p>עסקים: {counts(businesses)}</p><p>שליחים: {counts(couriers)}</p>
     <p>מסירה ביד: {proofs['handed']} · צילום: {proofs['photo']}</p></section>
     <section><h2>פעילות וחריגות</h2>{''.join(cards) or '<p>אין משלוחים להצגה.</p>'}</section>"""
+
+
+def courier_content(service, nonce):
+    from delivery.couriers import applications
+
+    titles = {"pending": "ממתין לאישור", "approved": "מורשה", "revoked": "גישה בוטלה"}
+    rows = []
+    for row in applications(service):
+        courier = escape(row["courier_id"])
+        state = row["state"]
+        target = "revoked" if state == "approved" else "approved"
+        action = "בטל גישה" if target == "revoked" else "אשר שליח"
+        rows.append(f"""<article><b>{courier}</b> · {titles[state]}
+            <form method="post" action="/courier-access">
+              <input type="hidden" name="nonce" value="{nonce}">
+              <input type="hidden" name="courier_id" value="{courier}">
+              <input type="hidden" name="state" value="{target}">
+              <button>{action}</button>
+            </form></article>""")
+    return "<section><h2>שליחים</h2>" + ("".join(rows) or "<p>אין בקשות להצטרפות.</p>") + "</section>"

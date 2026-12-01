@@ -14,10 +14,11 @@ CARD_FIELDS = (
 ADDRESS_FIELDS = ("pickup_name", "pickup_address", "drop_name", "drop_address")
 TEXT_FIELDS = ("pickup_area", "drop_area", "size", *ADDRESS_FIELDS)
 DETAIL_FIELDS = (*CARD_FIELDS, *ADDRESS_FIELDS)
+OPTIONAL_FIELDS = ("vehicles", "prep_minutes", "ready_at")
 
 
 def confirmed_details(fields):
-    if not isinstance(fields, dict) or set(fields) != set(DETAIL_FIELDS):
+    if not isinstance(fields, dict) or not set(DETAIL_FIELDS) <= set(fields) <= set((*DETAIL_FIELDS, *OPTIONAL_FIELDS)):
         raise Rejected("invalid_details")
     cleaned = fields.copy()
     for key in TEXT_FIELDS:
@@ -27,7 +28,21 @@ def confirmed_details(fields):
         cleaned[key] = value.strip()
     if fields["vehicle"] not in VEHICLES:
         raise Rejected("invalid_vehicle")
+    if "vehicles" in fields:
+        vehicles = fields["vehicles"]
+        if not isinstance(vehicles, list) or not vehicles or any(v not in VEHICLES for v in vehicles):
+            raise Rejected("invalid_vehicle")
+        cleaned["vehicles"] = [v for v in VEHICLES if v in vehicles]
+        cleaned["vehicle"] = cleaned["vehicles"][0]
+    if "prep_minutes" in fields:
+        minutes = fields["prep_minutes"]
+        if type(minutes) is not int or not 0 <= minutes <= 1440:
+            raise Rejected("invalid_details")
+    if "ready_at" in fields:
+        raise Rejected("invalid_details")
     for key in ("boxes", "distance_m", "eta_seconds", "price_agorot"):
+        if key in ("distance_m", "eta_seconds") and fields[key] is None:
+            continue
         minimum = 1 if key == "boxes" else 0
         if type(fields[key]) is not int or fields[key] < minimum:
             raise Rejected("invalid_details")
@@ -40,11 +55,19 @@ class DeliveryService:
     def __init__(self, database, clock=None):
         self.database = database
         self.clock = clock or (lambda: datetime.now(UTC))
+        if database == "postgres":
+            from .postgres import initialize_schema
+            initialize_schema()
         with self._connection() as connection:
             connection.executescript(Path(__file__).with_name("schema.sql").read_text())
 
     @contextmanager
     def _connection(self):
+        if self.database == "postgres":
+            from .postgres import connect
+            with connect() as connection:
+                yield connection
+            return
         connection = sqlite3.connect(self.database, timeout=10)
         connection.row_factory = sqlite3.Row
         try:
@@ -118,6 +141,8 @@ class DeliveryService:
 
     def _publish_row(self, db, row, now, business, details, ttl_seconds):
         deadline = now + timedelta(seconds=ttl_seconds)
+        if "prep_minutes" in details:
+            details = {**details, "ready_at": (now + timedelta(minutes=details["prep_minutes"])).isoformat()}
         return self._transition(
             db, row, now, Status.PUBLISHED, "publish", "business", business,
             details=json.dumps(details), claim_deadline=deadline.isoformat(timespec="microseconds"),
@@ -132,7 +157,13 @@ class DeliveryService:
             self._require(row, (Status.PUBLISHED,), revision)
             if datetime.fromisoformat(row["claim_deadline"]) <= now:
                 raise Rejected("claim_expired")
-            if not eligible(profile["vehicle"], json.loads(row["details"])["vehicle"]):
+            details = json.loads(row["details"])
+            registered = {item["vehicle"] for item in db.execute(
+                "SELECT vehicle FROM courier_vehicles WHERE courier_id = ?", (courier,)
+            )} or {profile["vehicle"]}
+            matches = (bool(registered.intersection(details["vehicles"])) if "vehicles" in details
+                       else any(eligible(vehicle, details["vehicle"]) for vehicle in registered))
+            if not matches:
                 raise Rejected("vehicle_ineligible")
             return self._transition(
                 db, row, now, Status.CLAIMED, "claim", "courier", courier,
@@ -209,7 +240,7 @@ class DeliveryService:
             self._require(row, (Status.PUBLISHED,))
             details = json.loads(row["details"])
             return {"id": delivery, "revision": row["revision"],
-                    **{key: details[key] for key in CARD_FIELDS}}
+                    **{key: details[key] for key in (*CARD_FIELDS, "vehicles", "ready_at") if key in details}}
 
     def courier_details(self, delivery, courier):
         with self._connection() as db, db:
@@ -242,7 +273,8 @@ class DeliveryService:
 
     @staticmethod
     def _active_courier(db, courier):
-        row = db.execute("SELECT * FROM couriers WHERE id = ? AND active = 1", (courier,)).fetchone()
+        row = db.execute("""SELECT * FROM couriers WHERE id = ? AND active = 1
+            AND NOT EXISTS (SELECT 1 FROM courier_access WHERE courier_id = couriers.id AND state = 'revoked')""", (courier,)).fetchone()
         if row is None:
             raise Rejected("forbidden")
         return row

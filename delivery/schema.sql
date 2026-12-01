@@ -64,3 +64,15 @@ CREATE TABLE IF NOT EXISTS events (
 
 CREATE INDEX IF NOT EXISTS claim_deadlines ON deliveries (claim_deadline)
 WHERE status = 'PUBLISHED_TO_GROUP';
+
+CREATE TABLE IF NOT EXISTS courier_access (
+    courier_id TEXT PRIMARY KEY,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'revoked')),
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS courier_vehicles (
+    courier_id TEXT NOT NULL REFERENCES couriers(id),
+    vehicle TEXT NOT NULL CHECK (vehicle IN ('bike', 'scooter', 'car')),
+    PRIMARY KEY (courier_id, vehicle)
+);

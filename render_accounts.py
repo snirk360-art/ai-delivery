@@ -25,7 +25,7 @@ def provision():
     with service._write() as (db, _):
         for login, role, table, password in configured:
             salt = secrets.token_bytes(16)
-            db.execute(f"INSERT OR IGNORE INTO {table} VALUES (?)", (login,))
+            db.execute(f"INSERT INTO {table} VALUES (?) ON CONFLICT(id) DO NOTHING", (login,))
             db.execute(
                 """INSERT INTO web_accounts(login, role, salt, digest)
                    VALUES (?, ?, ?, ?) ON CONFLICT(login) DO UPDATE

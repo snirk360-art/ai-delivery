@@ -30,7 +30,7 @@ class Accounts:
     def __init__(self, service):
         self.service = service
         with service._connection() as db:
-            db.execute(SCHEMA)
+            db.executescript(SCHEMA)
 
     def create(self, login, role):
         if not re.fullmatch(r"[a-zA-Z0-9_.-]{2,40}", login) or role not in ("admin", "business"):
@@ -39,7 +39,7 @@ class Accounts:
         salt = secrets.token_bytes(16)
         table = "businesses" if role == "business" else "admins"
         with self.service._write() as (db, _):
-            db.execute(f"INSERT OR IGNORE INTO {table} VALUES (?)", (login,))
+            db.execute(f"INSERT INTO {table} VALUES (?) ON CONFLICT(id) DO NOTHING", (login,))
             db.execute("INSERT INTO web_accounts VALUES (?, ?, ?, ?)",
                        (login, role, salt, digest(password, salt)))
         return password

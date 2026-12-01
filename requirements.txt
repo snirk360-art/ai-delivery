@@ -1,2 +1,4 @@
 Pillow>=12,<14
 tzdata>=2025.2
+
+psycopg[binary]>=3.2,<4

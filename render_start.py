@@ -5,7 +5,7 @@ import sys
 import time
 
 os.chown("/data", 10001, 10001)
-os.environ["DELIVERY_DB"] = "/data/delivery.sqlite"
+os.environ["DELIVERY_DB"] = "postgres" if os.environ.get("DELIVERY_DATABASE_URL") else "/data/delivery.sqlite"
 os.environ["DELIVERY_BIND"] = "0.0.0.0"
 os.environ["DELIVERY_ORIGIN"] = os.environ["RENDER_EXTERNAL_URL"]
 
@@ -18,7 +18,7 @@ def web_command():
 
 commands = (
     web_command(),
-    [sys.executable, "-m", "telegram_delivery", "--db", "/data/delivery.sqlite", "run"],
+    [sys.executable, "-m", "telegram_delivery", "--db", os.environ["DELIVERY_DB"], "run"],
 )
 children = []
 

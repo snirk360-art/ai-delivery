@@ -1,3 +1,6 @@
+from delivery.domain import VEHICLES, Rejected
+
+
 class BotStore:
     def __init__(self, service):
         self.service = service
@@ -16,13 +19,23 @@ class BotStore:
             """)
 
     def register(self, user, vehicle, declaration):
+        vehicles = [vehicle] if isinstance(vehicle, str) else vehicle
+        if not vehicles or any(item not in VEHICLES for item in vehicles):
+            raise Rejected("invalid_vehicle")
+        vehicle = vehicles[0]
         with self.service._write() as (db, now):
             db.execute("""
-                INSERT OR IGNORE INTO telegram_consents VALUES (?, ?, ?, ?)
+                INSERT INTO telegram_consents VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET vehicle=excluded.vehicle,
+                    declaration=excluded.declaration, signed_at=excluded.signed_at
             """, (user, vehicle, declaration, now.isoformat()))
             db.execute("""
-                INSERT OR IGNORE INTO couriers VALUES (?, ?, 1)
+                INSERT INTO couriers VALUES (?, ?, 1)
+                ON CONFLICT(id) DO UPDATE SET vehicle=excluded.vehicle
             """, (str(user), vehicle))
+            db.execute("DELETE FROM courier_vehicles WHERE courier_id = ?", (str(user),))
+            for item in dict.fromkeys(vehicles):
+                db.execute("INSERT INTO courier_vehicles VALUES (?, ?)", (str(user), item))
 
     def active(self, user):
         with self.service._connection() as db:
@@ -49,7 +62,7 @@ class BotStore:
         with self.service._write() as (db, _):
             db.execute("""
                 INSERT INTO telegram_cursor VALUES (?, ?)
-                ON CONFLICT(name) DO UPDATE SET position = max(position, excluded.position)
+                ON CONFLICT(name) DO UPDATE SET position = CASE WHEN telegram_cursor.position > excluded.position THEN telegram_cursor.position ELSE excluded.position END
             """, (name, position))
 
     def events(self, after):
@@ -68,4 +81,4 @@ class BotStore:
 
     def save_card(self, delivery, message_id):
         with self.service._write() as (db, _):
-            db.execute("INSERT OR REPLACE INTO telegram_cards VALUES (?, ?)", (delivery, message_id))
+            db.execute("INSERT INTO telegram_cards VALUES (?, ?) ON CONFLICT(delivery_id) DO UPDATE SET message_id=excluded.message_id", (delivery, message_id))

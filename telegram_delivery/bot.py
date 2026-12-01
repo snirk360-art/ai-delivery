@@ -1,4 +1,8 @@
 import re
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from delivery.couriers import access_allowed, request_access
 from io import BytesIO
 from urllib.parse import urlencode
 
@@ -63,7 +67,7 @@ class Bot:
         self.courier_ids = frozenset(courier_ids)
 
     def active(self, user):
-        return user in self.courier_ids and self.store.active(user)
+        return access_allowed(self.service, user, self.courier_ids) and self.store.active(user)
 
     def verify_group(self):
         info = self.api.call("getChat", chat_id=self.group)
@@ -111,18 +115,19 @@ class Bot:
         if message["chat"]["type"] != "private" or message["from"]["id"] != message["chat"]["id"]:
             return
         user = message["from"]["id"]
-        if user not in self.courier_ids:
+        if not access_allowed(self.service, user, self.courier_ids):
             if message.get("text") == "/start":
-                self.send(user, f"מזהה ההצטרפות שלך: {user}. יש לפנות למנהל.")
+                request_access(self.service, user)
+                self.send(user, f"מזהה ההצטרפות שלך: {user}. בקשתך ממתינה לאישור מנהל.")
             return
         command = message.get("text", "").strip().split(maxsplit=1)
         if command and command[0] == "/start":
             if self.active(user):
-                self.send(user, "להצטרפות לקבוצה שלח /group. למשלוחים שלך שלח /jobs.")
+                self.send(user, "להצטרפות לערוץ שלח /group, למשלוחים /jobs, לעדכון כלי רכב /vehicles.")
             else:
-                self.send(user, "בחר את סוג הרכב שלך.", keyboard(*(
-                    button(label, f"vehicle:{vehicle}") for vehicle, label in LABELS.items()
-                )))
+                self.vehicle_menu(user, 0)
+        elif command and command[0] == "/vehicles":
+            self.vehicle_menu(user, 0)
         elif command and command[0] == "/group" and self.active(user):
             self.invite(user)
         elif command and command[0] == "/jobs" and self.active(user):
@@ -133,6 +138,20 @@ class Bot:
                 self.send_job(job["id"], user)
         elif message.get("photo"):
             self.accept_photo(message, user)
+
+    def vehicle_menu(self, user, mask, message_id=None):
+        options = keyboard(*(button(
+            ("✓ " if mask & (1 << index) else "") + LABELS[vehicle],
+            f"vehicles:{mask ^ (1 << index)}",
+        ) for index, vehicle in enumerate(VEHICLES)))
+        if mask:
+            options["inline_keyboard"].append([button("המשך להצהרה", f"reviewv:{mask}")])
+        text = "סמן את כל כלי הרכב שזמינים לך."
+        if message_id is None:
+            self.send(user, text, options)
+        else:
+            self.api.call("editMessageText", chat_id=user, message_id=message_id,
+                          text=text, reply_markup=options)
 
     def invite(self, user):
         from time import time
@@ -148,7 +167,7 @@ class Bot:
         data = callback.get("data", "")
         error = None
         try:
-            self.apply_action(chat, user, data)
+            self.apply_action(chat, user, data, callback.get("message", {}).get("message_id"))
         except Rejected as rejected:
             error = REASONS.get(str(rejected), "הפעולה אינה זמינה.")
         try:
@@ -158,10 +177,27 @@ class Bot:
             if failure.code != 400:
                 raise
 
-    def apply_action(self, chat, user, data):
+    def apply_action(self, chat, user, data, message_id=None):
         private = chat.get("type") == "private" and chat.get("id") == user
-        if user not in self.courier_ids:
+        if not access_allowed(self.service, user, self.courier_ids):
             raise Rejected("forbidden")
+        if private and (selection := re.fullmatch(r"(vehicles|reviewv|savev):([0-7])", data)):
+            action, raw_mask = selection.groups()
+            mask = int(raw_mask)
+            if action == "vehicles":
+                self.vehicle_menu(user, mask, message_id)
+                return
+            if not mask:
+                raise Rejected("invalid_vehicle")
+            vehicles = [vehicle for index, vehicle in enumerate(VEHICLES) if mask & (1 << index)]
+            if action == "reviewv":
+                labels = ", ".join(LABELS[vehicle] for vehicle in vehicles)
+                self.send(user, f"{labels}\n\n{DECLARATION}",
+                          keyboard(button("אני מאשר/ת", f"savev:{mask}")))
+            else:
+                self.store.register(user, vehicles, DECLARATION)
+                self.send(user, "כלי הרכב נשמרו. להצטרפות לערוץ שלח /group.")
+            return
         if private and (data.startswith("vehicle:") or data.startswith("agree1:")):
             choice, vehicle = data.split(":", 1)
             if vehicle not in VEHICLES:
@@ -261,11 +297,18 @@ class Bot:
     def publish_card(self, delivery):
         card = self.service.public_card(delivery)
         self.verify_group()
+        vehicles = " / ".join(LABELS[item] for item in card.get("vehicles", [card["vehicle"]]))
+        route = "מרחק וזמן נסיעה לא זמינים"
+        if card["distance_m"] is not None and card["eta_seconds"] is not None:
+            route = f"{card['distance_m'] / 1000:.1f} ק״מ | נסיעה כ־{card['eta_seconds'] / 60:.0f} דקות"
+        ready = ""
+        if card.get("ready_at"):
+            local = datetime.fromisoformat(card["ready_at"]).astimezone(ZoneInfo("Asia/Jerusalem"))
+            ready = f"מוכן לאיסוף ב־{local:%d/%m %H:%M}\n"
         text = (
             f"משלוח זמין\nאיסוף: {card['pickup_area']}\nיעד: {card['drop_area']}\n"
-            f"{card['boxes']} ארגזים | {card['size']} | {LABELS[card['vehicle']]}\n"
-            f"{card['distance_m'] / 1000:.1f} ק״מ | {card['eta_seconds'] / 60:.0f} דקות\n"
-            f"מחיר: ₪{card['price_agorot'] / 100:.2f}"
+            f"{card['boxes']} ארגזים | {card['size']} | {vehicles}\n"
+            f"{ready}{route}\nמחיר: ₪{card['price_agorot'] / 100:.2f}"
         )
         data = f"claim:{delivery}:{card['revision']}"
         posted = self.send(self.group, text, keyboard(button("תפוס משלוח", data)))
