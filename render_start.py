@@ -31,9 +31,19 @@ signal.signal(signal.SIGINT, stop)
 try:
     for command in commands:
         children.append(subprocess.Popen(command, user=10001, group=10001))
-    while all(child.poll() is None for child in children):
+    web, bot = children
+    retry_at = None
+    while web.poll() is None:
+        if bot.poll() is not None:
+            if retry_at is None:
+                print(f"Telegram bot exited ({bot.returncode}); retrying in 15s.", flush=True)
+                retry_at = time.monotonic() + 15
+            elif time.monotonic() >= retry_at:
+                bot = subprocess.Popen(commands[1], user=10001, group=10001)
+                children[1] = bot
+                retry_at = None
         time.sleep(1)
-    raise SystemExit("A delivery service exited; restarting the container.")
+    raise SystemExit(f"Business web exited ({web.returncode}); restarting the container.")
 finally:
     for child in children:
         if child.poll() is None:
