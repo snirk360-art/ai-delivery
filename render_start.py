@@ -1,4 +1,4 @@
-﻿import os
+import os
 import signal
 import subprocess
 import sys
@@ -9,8 +9,15 @@ os.environ["DELIVERY_DB"] = "/data/delivery.sqlite"
 os.environ["DELIVERY_BIND"] = "0.0.0.0"
 os.environ["DELIVERY_ORIGIN"] = os.environ["RENDER_EXTERNAL_URL"]
 
+def web_command():
+    return [
+        sys.executable, "-c",
+        "from render_accounts import provision; provision(); "
+        "import runpy; runpy.run_module('business_web', run_name='__main__')",
+    ]
+
 commands = (
-    [sys.executable, "business_web.py"],
+    web_command(),
     [sys.executable, "-m", "telegram_delivery", "--db", "/data/delivery.sqlite", "run"],
 )
 children = []
