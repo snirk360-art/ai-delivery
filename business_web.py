@@ -31,7 +31,7 @@ NONCE_KEY = secrets.token_bytes(32)
 TEXT = {
     Status.DRAFT: "טיוטה",
     Status.PUBLISHED: "ממתין לשליח",
-    Status.CLAIMED: "נתפס, ממתין לאישור העסק",
+    Status.CLAIMED: "השליח ממתין לאישור שלך",
     Status.EN_ROUTE: "בדרך לאיסוף",
     Status.ARRIVED: "הגיע לאיסוף",
     Status.IN_TRANSIT: "בדרך ליעד",
@@ -77,7 +77,8 @@ def deliveries(business, nonce):
         rows = db.execute(
             """SELECT id, status, revision, details, proof_kind
                FROM deliveries WHERE business_id = ?
-               ORDER BY updated_at DESC, id DESC LIMIT 40""", (business,),
+               ORDER BY CASE WHEN status = ? THEN 0 ELSE 1 END, updated_at DESC, id DESC LIMIT 40""",
+            (business, Status.CLAIMED),
         ).fetchall()
     cards = []
     for row in rows:
@@ -87,11 +88,12 @@ def deliveries(business, nonce):
         action = ""
         if row["status"] == Status.CLAIMED:
             action = f"""<form action="/ack" method="post">
+              <p>אשר כדי שהשליח יוכל לצאת לאיסוף.</p>
               <input type="hidden" name="nonce" value="{nonce}">
               <input type="hidden" name="id" value="{row['id']}">
               <input type="hidden" name="revision" value="{row['revision']}">
-              <button>אשר יציאה לאיסוף</button></form>"""
-        proof = {"handed": " · נמסר ביד", "photo": " · צילום מסירה"}.get(row["proof_kind"], "")
+              <button>אשר יציאת שליח לאיסוף</button></form>"""
+        proof = {"handed": " · נמסר ביד", "photo": " · צילום מסירה נשמר אצל המנהל"}.get(row["proof_kind"], "")
         cards.append(f"<article><b>{pickup} ← {drop}</b><p>{TEXT.get(row['status'], '')}{proof}</p>{action}</article>")
     return "".join(cards) or "<p>אין עדיין משלוחים.</p>"
 
@@ -101,21 +103,34 @@ PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI Delivery | מסך העסק</title>
 <style>
-body{margin:0;background:#f2f5f4;color:#172c27;font:16px system-ui,sans-serif}
-main{max-width:950px;margin:auto;padding:24px} section,article{background:white;
-border:1px solid #dce5e0;border-radius:14px;padding:16px;margin:12px 0}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
-label{display:grid;gap:4px} input,select,textarea,button{font:inherit;padding:9px;
-border-radius:8px;border:1px solid #b9cbc2} textarea{box-sizing:border-box;width:100%}
-button{background:#125c48;color:white;cursor:pointer;margin:8px 0 0} h1,h2,p{margin:0 0 10px}
-#notice{color:#9b2d17} fieldset{min-inline-size:0;border:1px solid #dce5e0;
-border-radius:10px;padding:12px;margin:12px 0} legend{font-weight:700}
+:root{color-scheme:light;--ink:#23302b;--green:#215644;--paper:#faf8f3;--line:#deded3}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+main{max-width:960px;margin:auto;padding:clamp(16px,4vw,42px)}
+header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:22px}
+h1,h2,p{margin:0 0 10px}h1{font-size:clamp(24px,5vw,34px);line-height:1.2}
+header h1{margin:0}h2{font-size:21px}section{background:#fff;border:1px solid var(--line);
+border-radius:16px;padding:clamp(14px,3vw,24px);margin:14px 0}
+article{border:1px solid var(--line);border-radius:10px;padding:12px;margin:10px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:10px}
+label{display:grid;gap:4px}input,select,textarea,button{font:inherit;padding:9px 12px;
+border-radius:8px;border:1px solid var(--line);min-width:0}textarea{width:100%}
+button{background:var(--green);color:white;cursor:pointer;margin:6px 0;min-height:42px}
+button.secondary{background:#fff;color:var(--green);border-color:#a4b7ac}
+button:disabled{opacity:.5;cursor:default}a{color:var(--green)}
+:focus-visible{outline:2px solid #ad743c;outline-offset:2px}
+#notice,[role=alert]{color:#9b2d17}fieldset{min-inline-size:0;border:1px solid var(--line);
+border-radius:10px;padding:12px;margin:12px 0}legend{font-weight:700}
 .choices{display:flex;flex-wrap:wrap;gap:8px}.choice{display:flex;align-items:center;
-padding:6px 10px;border:1px solid #dce5e0;border-radius:8px}input[type=checkbox]{width:18px;height:18px}
-#route-status{font-size:14px;margin:8px 0}@media(max-width:480px){main{padding:12px}}
+padding:6px 10px;border:1px solid var(--line);border-radius:8px}input[type=checkbox]{width:18px;height:18px}
+#route-status{font-size:14px;margin:8px 0}.login{max-width:420px;margin:clamp(14px,9vh,90px) auto}
+.login form{display:grid;gap:10px}.switcher{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.eyebrow{color:var(--green);font-weight:700}.links{display:flex;gap:12px;flex-wrap:wrap}
+summary{cursor:pointer;font-weight:600}audio{max-width:100%}
 </style>
-<main><h1>AI Delivery | מסך העסק</h1>
+<main>__ACCOUNT_HEADER__
+<nav class="links"><a href="#deliveries">המשלוחים שלי ואישור איסוף</a></nav>
 <section><h2>משלוח חדש</h2>
+<details><summary>מילוי מתיאור או מהקלטה</summary>
 <label>תיאור משלוח
 <textarea id="description" rows="3" placeholder="לדוגמה: מרמת גן לגבעתיים, ארגז אחד"></textarea>
 </label>
@@ -123,6 +138,7 @@ padding:6px 10px;border:1px solid #dce5e0;border-radius:8px}input[type=checkbox]
 <button type="button" id="transcribe" disabled>שלח לתמלול</button>
 <div><audio id="playback" controls hidden></audio></div>
 <button type="button" id="fill">מלא מהתיאור</button>
+</details>
 <p id="notice" role="status"></p>
 <form id="order" method="post" action="/publish">
 <input type="hidden" name="nonce" value="__NONCE__">
@@ -132,7 +148,7 @@ __FIELDS__
 <button type="button" id="route">חשב מסלול שוב</button>
 <button>אשר פרטים ופרסם לערוץ</button>
 </form></section>
-<section><h2>משלוחים אחרונים</h2><div id="deliveries">__DELIVERIES__</div></section>
+<section><h2>המשלוחים שלי</h2><div id="deliveries">__DELIVERIES__</div></section>
 </main>
 <script>
 const order = document.getElementById("order");
@@ -388,14 +404,23 @@ class Handler(BaseHTTPRequestHandler):
     def login_page(self, failed=False):
         message = '<p role="alert">שם המשתמש או הסיסמה שגויים.</p>' if failed else ""
         shell = PAGE.split("<main>", 1)[0]
-        self.response(401, shell + f"""<main><section><h1>כניסה ל־AI Delivery</h1>
+        self.response(401, shell + f"""<main><section class="login"><p class="eyebrow">AI Delivery</p><h1>כניסה</h1>
+          <div class="switcher">
+            <button type="button" class="secondary" onclick="chooseLogin('pilot')">עסק</button>
+            <button type="button" class="secondary" onclick="chooseLogin('operator')">מנהל</button>
+          </div>
           {message}
           <form action="/login" method="post">
-            <label>שם משתמש<input name="login" autocomplete="username" maxlength="40" required></label>
-            <label>סיסמה<input name="password" type="password" autocomplete="current-password"
+            <label>שם משתמש<input id="login-name" name="login" autocomplete="username" maxlength="40" required></label>
+            <label>סיסמה<input id="login-password" name="password" type="password" autocomplete="current-password"
               maxlength="300" required></label>
             <button>כניסה</button>
-          </form></section></main></html>""")
+          </form></section></main><script>
+          function chooseLogin(name) {{
+            document.getElementById("login-name").value = name;
+            document.getElementById("login-password").focus();
+          }}
+          </script></html>""")
 
     def browser_login(self):
         if self.headers.get("Host") != HOST or self.headers.get("Origin") != ORIGIN:
@@ -426,6 +451,14 @@ class Handler(BaseHTTPRequestHandler):
     def nonce(login):
         return hmac.new(NONCE_KEY, login.encode(), hashlib.sha256).hexdigest()
 
+    @staticmethod
+    def account_header(login, role, nonce):
+        title = "ניהול משלוחים" if role == "admin" else "מסך העסק"
+        return f"""<header><div><p class="eyebrow">AI Delivery · {escape(login)}</p>
+          <h1>{title}</h1></div><form method="post" action="/logout">
+          <input type="hidden" name="nonce" value="{nonce}">
+          <button class="secondary">יציאה</button></form></header>"""
+
     def do_GET(self):
         if self.path == "/health":
             self.json_response(200, {"ok": True})
@@ -437,16 +470,17 @@ class Handler(BaseHTTPRequestHandler):
         nonce = self.nonce(login)
         url = urlsplit(self.path)
         if role == "admin":
-            self.admin_get(url, nonce)
+            self.admin_get(url, nonce, login)
         elif url.path == "/":
             page = PAGE.replace("__NONCE__", nonce).replace("__FIELDS__", fields())
+            page = page.replace("__ACCOUNT_HEADER__", self.account_header(login, role, nonce))
             self.response(200, page.replace("__DELIVERIES__", deliveries(login, nonce)))
         elif url.path == "/deliveries":
             self.response(200, deliveries(login, nonce))
         else:
             self.send_error(404)
 
-    def admin_get(self, url, nonce):
+    def admin_get(self, url, nonce, login):
         if url.path.startswith("/proof/"):
             delivery = url.path.removeprefix("/proof/")
             if not re.fullmatch("[a-f0-9]{32}", delivery):
@@ -473,8 +507,7 @@ class Handler(BaseHTTPRequestHandler):
             self.response(200, content)
             return
         shell = PAGE.split("<main>", 1)[0].replace("מסך העסק", "ניהול משלוחים")
-        self.response(200, shell + """<main><h1>AI Delivery | ניהול משלוחים</h1>
-          <div id="admin">""" + content + """</div></main>
+        self.response(200, shell + "<main>" + self.account_header(login, "admin", nonce) + '<div id="admin">' + content + """</div></main>
           <script>
           setInterval(async () => {
             const panel = document.getElementById("admin");
@@ -508,7 +541,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         allowed = ("/exception", "/courier-access") if role == "admin" else ("/publish", "/ack", "/route", "/transcribe")
-        if self.path not in allowed:
+        if self.path not in (*allowed, "/logout"):
             self.send_error(403)
             return
         try:
@@ -524,6 +557,14 @@ class Handler(BaseHTTPRequestHandler):
             ).items()}
             if not secrets.compare_digest(form.get("nonce", "").encode(), nonce):
                 self.send_error(403)
+                return
+            if self.path == "/logout":
+                self.send_response(303)
+                self.send_header("Location", "/")
+                self.send_header("Set-Cookie",
+                                 "delivery_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
                 return
             if self.path == "/route":
                 result = estimate(form, AREAS)

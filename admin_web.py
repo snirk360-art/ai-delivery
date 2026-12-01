@@ -48,7 +48,7 @@ def admin_content(service, labels, nonce, day=None):
         courier = escape(row["courier_id"] or "טרם שויך")
         proof = ""
         if row["proof_kind"] == "photo":
-            proof = f'<a href="/proof/{delivery}">צילום מסירה</a>'
+            proof = f'<a href="/proof/{delivery}">פתח צילום מסירה</a>'
         elif row["proof_kind"] == "handed":
             proof = "נמסר ביד"
         maps = " · ".join(
@@ -93,4 +93,4 @@ def courier_content(service, nonce):
               <input type="hidden" name="state" value="{target}">
               <button>{action}</button>
             </form></article>""")
-    return "<section><h2>שליחים</h2>" + ("".join(rows) or "<p>אין בקשות להצטרפות.</p>") + "</section>"
+    return "<section><h2>שליחים ואישורי הצטרפות</h2>" + ("".join(rows) or "<p>אין בקשות להצטרפות.</p>") + "</section>"

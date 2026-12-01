@@ -95,3 +95,31 @@ class WebTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(body)["text"], "ארגז אחד")
         self.assertEqual(self.request("/transcribe", "operator", raw=b"voice")[0], 403)
+
+    def test_courier_approval_is_admin_only(self):
+        from delivery.couriers import access_allowed, request_access
+        request_access(self.service, 777)
+        data = {"courier_id": 777, "state": "approved"}
+        self.assertEqual(self.request("/courier-access", "first", data)[0], 403)
+        self.assertEqual(self.request("/courier-access", "operator", data)[0], 303)
+        self.assertTrue(access_allowed(self.service, 777, set()))
+
+    def test_browser_login_and_logout(self):
+        credentials = base64.b64decode(self.credentials["operator"].split()[1]).decode()
+        login, password = credentials.split(":", 1)
+        with closing(HTTPConnection("127.0.0.1", self.port, timeout=5)) as client:
+            client.request("POST", "/login", urlencode({"login": login, "password": password}),
+                           {"Origin": self.origin, "Content-Type": "application/x-www-form-urlencoded"})
+            response = client.getresponse()
+            self.assertEqual(response.status, 303)
+            cookie = response.getheader("Set-Cookie").split(";", 1)[0]
+            response.read()
+            client.request("GET", "/", headers={"Cookie": cookie})
+            response = client.getresponse()
+            self.assertIn("ניהול משלוחים".encode(), response.read())
+            client.request("POST", "/logout", urlencode({"nonce": web.Handler.nonce(login)}),
+                           {"Cookie": cookie, "Origin": self.origin})
+            response = client.getresponse()
+            self.assertEqual(response.status, 303)
+            self.assertIn("Max-Age=0", response.getheader("Set-Cookie"))
+            response.read()

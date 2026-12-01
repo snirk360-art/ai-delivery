@@ -68,7 +68,7 @@ class BotStore:
     def events(self, after):
         with self.service._connection() as db:
             return db.execute("""
-                SELECT e.*, d.courier_id, d.revision AS current_revision
+                SELECT e.*, d.courier_id, d.proof_kind, d.revision AS current_revision
                 FROM events e JOIN deliveries d ON d.id = e.delivery_id
                 WHERE e.sequence > ? ORDER BY e.sequence LIMIT 50
             """, (after,)).fetchall()

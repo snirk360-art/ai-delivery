@@ -127,3 +127,29 @@ class BotTests(unittest.TestCase):
         self.api.photo = data.getvalue()
         self.bot.handle({"message": message})
         self.assertEqual(self.service.business_status(self.delivery, "shop")["proof_kind"], "photo")
+
+    def test_onboarding_without_retyping_commands(self):
+        from delivery.couriers import update_access
+
+        user = 789
+        chat = {"id": user, "type": "private"}
+        self.bot.message({"chat": chat, "from": {"id": user}, "text": "/start"})
+        buttons = self.api.messages(user)[-1]["reply_markup"]["inline_keyboard"]
+        self.assertEqual(buttons[0][0]["callback_data"], "onboard:continue")
+        with self.assertRaisesRegex(Rejected, "forbidden"):
+            self.bot.apply_action(chat, user, "onboard:continue")
+        update_access(self.service, str(user), "approved")
+        self.bot.apply_action(chat, user, "onboard:continue")
+        self.bot.apply_action(chat, user, "reviewv:5")
+        self.bot.apply_action(chat, user, "savev:5")
+        buttons = self.api.messages(user)[-1]["reply_markup"]["inline_keyboard"]
+        self.assertEqual(buttons[0][0]["callback_data"], "onboard:join")
+        self.assertTrue(self.bot.active(user))
+        response = self.api.call
+        from unittest.mock import patch
+        with patch.object(self.api, "call", side_effect=lambda method, **params:
+                          {"invite_link": "https://t.me/example"} if method == "createChatInviteLink"
+                          else response(method, **params)):
+            self.bot.apply_action(chat, user, "onboard:join")
+        self.assertEqual(self.api.messages(user)[-1]["reply_markup"]["inline_keyboard"][0][0]["url"],
+                         "https://t.me/example")

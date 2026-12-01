@@ -118,12 +118,13 @@ class Bot:
         if not access_allowed(self.service, user, self.courier_ids):
             if message.get("text") == "/start":
                 request_access(self.service, user)
-                self.send(user, f"מזהה ההצטרפות שלך: {user}. בקשתך ממתינה לאישור מנהל.")
+                self.send(user, f"מזהה ההצטרפות שלך: {user}. בקשת ההצטרפות ממתינה למנהל המערכת. לאחר האישור לחץ על הכפתור למטה.",
+                          keyboard(button("המשך אחרי אישור", "onboard:continue")))
             return
         command = message.get("text", "").strip().split(maxsplit=1)
         if command and command[0] == "/start":
             if self.active(user):
-                self.send(user, "להצטרפות לערוץ שלח /group, למשלוחים /jobs, לעדכון כלי רכב /vehicles.")
+                self.courier_menu(user)
             else:
                 self.vehicle_menu(user, 0)
         elif command and command[0] == "/vehicles":
@@ -131,13 +132,23 @@ class Bot:
         elif command and command[0] == "/group" and self.active(user):
             self.invite(user)
         elif command and command[0] == "/jobs" and self.active(user):
-            jobs = self.store.assigned(user)
-            if not jobs:
-                self.send(user, "אין לך משלוחים פתוחים.")
-            for job in jobs:
-                self.send_job(job["id"], user)
+            self.send_jobs(user)
         elif message.get("photo"):
             self.accept_photo(message, user)
+
+    def send_jobs(self, user):
+        jobs = self.store.assigned(user)
+        if not jobs:
+            self.send(user, "אין לך משלוחים פתוחים.")
+        for job in jobs:
+            self.send_job(job["id"], user)
+
+    def courier_menu(self, user):
+        self.send(user, "מה תרצה לעשות?", keyboard(
+            button("הצטרף לערוץ המשלוחים", "onboard:join"),
+            button("המשלוחים שלי", "onboard:jobs"),
+            button("עדכן כלי רכב", "vehicles:0"),
+        ))
 
     def vehicle_menu(self, user, mask, message_id=None):
         options = keyboard(*(button(
@@ -181,6 +192,20 @@ class Bot:
         private = chat.get("type") == "private" and chat.get("id") == user
         if not access_allowed(self.service, user, self.courier_ids):
             raise Rejected("forbidden")
+        if private and data == "onboard:continue":
+            if self.active(user):
+                self.courier_menu(user)
+            else:
+                self.vehicle_menu(user, 0)
+            return
+        if private and data == "onboard:jobs" and self.active(user):
+            self.send_jobs(user)
+            return
+        if private and data == "onboard:join":
+            if not self.active(user):
+                raise Rejected("forbidden")
+            self.invite(user)
+            return
         if private and (selection := re.fullmatch(r"(vehicles|reviewv|savev):([0-7])", data)):
             action, raw_mask = selection.groups()
             mask = int(raw_mask)
@@ -196,7 +221,8 @@ class Bot:
                           keyboard(button("אני מאשר/ת", f"savev:{mask}")))
             else:
                 self.store.register(user, vehicles, DECLARATION)
-                self.send(user, "כלי הרכב נשמרו. להצטרפות לערוץ שלח /group.")
+                self.send(user, "ההרשמה הושלמה.", keyboard(
+                    button("הצטרף לערוץ המשלוחים", "onboard:join")))
             return
         if private and (data.startswith("vehicle:") or data.startswith("agree1:")):
             choice, vehicle = data.split(":", 1)
@@ -209,7 +235,8 @@ class Bot:
                 self.store.register(user, vehicle, DECLARATION)
                 if not self.active(user):
                     raise Rejected("forbidden")
-                self.send(user, "ההרשמה הושלמה. להצטרפות לקבוצה שלח /group.")
+                self.send(user, "ההרשמה הושלמה.", keyboard(
+                    button("הצטרף לערוץ המשלוחים", "onboard:join")))
             return
         match = ACTION.fullmatch(data)
         if not match or not self.active(user):
@@ -271,7 +298,7 @@ class Bot:
         status = details["status"]
         suffix = f":{delivery}:{details['revision']}"
         status_labels = {
-            Status.CLAIMED: "ממתין לאישור העסק",
+            Status.CLAIMED: "תפסת את המשלוח. בעל העסק צריך ללחוץ באתר על ״אשר יציאת שליח לאיסוף״. אחרי האישור תקבל כאן את שלב האיסוף.",
             Status.EN_ROUTE: "בדרך לאיסוף", Status.ARRIVED: "הגעת לאיסוף",
             Status.IN_TRANSIT: "בדרך ליעד",
         }
@@ -337,7 +364,10 @@ class Bot:
                     if courier := event["courier_id"]:
                         try:
                             if event["status"] == Status.DELIVERED:
-                                self.send(int(courier), "המסירה נסגרה בהצלחה.")
+                                proof_kind = event["proof_kind"]
+                                message = ("המסירה נסגרה. תמונת המסירה נשמרה במסך המנהל."
+                                           if proof_kind == "photo" else "המסירה נסגרה בהצלחה.")
+                                self.send(int(courier), message)
                             elif event["status"] != Status.EXCEPTION:
                                 self.send_job(delivery, int(courier))
                         except TelegramError as error:
